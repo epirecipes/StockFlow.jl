@@ -3,6 +3,9 @@ using Literate
 
 const literate_dir = joinpath(@__DIR__, "literate")
 const generated_dir = joinpath(@__DIR__, "src", "generated")
+const package_root = normpath(joinpath(@__DIR__, ".."))
+
+pushfirst!(LOAD_PATH, package_root)
 
 @info "Loading StockFlow.jl"
 using StockFlow
@@ -49,6 +52,7 @@ makedocs(
   pages       = Any[
     "StockFlow.jl" => "index.md",
     "Domain Specific Languages" => "DSLs.md",
+    "Delays" => "delays.md",
     "Serialization" => "json.md",
     "Example" => Any[
       "generated/Covid19_composition_model_in_paper.md",

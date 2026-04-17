@@ -74,6 +74,50 @@ plot(sol_measles)
 
 See the full example for additional comments and the chickenpox model.
 
+## Delayed models
+
+Delayed models use `DelayStockAndFlowp`, `DelayStockAndFlow`, or
+`DelayStockAndFlowF`, depending on the schema you want. For delayed models, use
+`delayfield(model)` instead of `vectorfield(model)`, and validate dependency
+declarations with `checkfls(model, u0, p)` before solving.
+
+```julia
+using StockFlow
+using LabelledArrays
+
+delay_sir = DelayStockAndFlowF(
+    (:S => (:F_NONE, :inf, :SV_NONE),
+     :I => (:inf, :rec, :SV_NONE),
+     :R => (:rec, :F_NONE, :SV_NONE)),
+    (:β, :γ),
+    (:v_mass_action => ((:S, :I) => :*),
+     :v_inf => ((:v_mass_action, :β) => :*),
+     :v_rec => ((:I, :γ) => :*)),
+    (:inf => :v_inf, :rec => :v_rec),
+    ();
+    delays=((:inf, :I, 2.0),)
+)
+
+u0 = LVector(S=10.0, I=2.0, R=0.0)
+p = LVector(β=3.0, γ=0.5)
+
+checkfls(delay_sir, u0, p)
+
+rhs = delayfield(delay_sir)
+du = LVector(S=0.0, I=0.0, R=0.0)
+
+history(p, t; idxs=nothing) = begin
+    values = [100.0, 4.0, 0.0]
+    isnothing(idxs) ? values : values[idxs]
+end
+
+rhs(du, u0, history, p, 0.0)
+du
+```
+
+Composed full-schema models preserve delay metadata as well: if any input to
+`@compose` is delayed, the result is a `DelayStockAndFlowF`.
+
 ## Note
 
 This library is under active development and does not yet have an official release.

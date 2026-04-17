@@ -158,6 +158,16 @@ end
 
 """ Composition function for StockAndFlowF """
 sfcompose(sfs::Vector{StockAndFlowF}, block::Expr) = sfcompose(sfs, block, StockAndFlowF, StockAndFlow0, create_foot)
+""" Composition function for DelayStockAndFlowF """
+sfcompose(sfs::Vector{DelayStockAndFlowF}, block::Expr) = sfcompose(sfs, block, DelayStockAndFlowF, StockAndFlow0, create_foot)
+""" Composition function for mixed or abstract StockAndFlowF inputs """
+function sfcompose(sfs::Vector{<:AbstractStockAndFlowF}, block::Expr)
+    if any(sf -> sf isa AbstractDelayStockAndFlowF, sfs)
+        return sfcompose(DelayStockAndFlowF[sf isa AbstractDelayStockAndFlowF ? sf : DelayStockAndFlowF(sf) for sf in sfs], block)
+    else
+        return sfcompose(StockAndFlowF[sfs...], block)
+    end
+end
 """ Composition function for CausalLoopPol """
 sfcompose(sfs::Vector{CausalLoopPol}, block::Expr) = sfcompose(sfs, block, CausalLoopPol, CausalLoopPol, x -> to_clp(cl_macro(x)))
 """ Composition function for CausalLoopPM """

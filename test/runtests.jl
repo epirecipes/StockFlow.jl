@@ -16,3 +16,11 @@ end
 @testset "Visualization" begin
     include("Visualization.jl")
 end
+
+@testset "Delay primitive schema" begin
+    include("DelayPrimitive.jl")
+end
+
+@testset "Delay full schema" begin
+    include("DelayFull.jl")
+end

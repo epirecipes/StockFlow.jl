@@ -30,7 +30,7 @@ const FK_SVVARIABLE_NAME=:SVV_NONE #fake name of the auxiliary variables that li
 
 
 vectorify(n::Vector) = collect(n)
-vectorify(n::Tuple) = length(n) == 1 ? [n] : collect(n)
+vectorify(n::Tuple) = collect(n)
 vectorify(n::SubArray) = collect(n)
 vectorify(n) = [n]
 
@@ -171,6 +171,22 @@ end
 @abstract_acset_type AbstractStockAndFlow <: AbstractStockAndFlowStructure
 @acset_type StockAndFlowUntyped(TheoryStockAndFlow, index=[:is,:os,:ifn,:ofn,:fv,:lvs,:lvv,:lsvsv,:lsvv,:lss,:lssv]) <: AbstractStockAndFlow
 const StockAndFlow = StockAndFlowUntyped{Symbol,Function}
+export TheoryDelayStockAndFlow, AbstractDelayStockAndFlow, DelayStockAndFlowUntyped, DelayStockAndFlow, OpenDelayStockAndFlowOb, OpenDelayStockAndFlow
+
+@present TheoryDelayStockAndFlow <: TheoryStockAndFlow begin
+  Delay::Ob
+
+  df::Hom(Delay, F)
+  ds::Hom(Delay, S)
+
+  Lag::AttrType
+  delayname::Attr(Delay, Name)
+  lag::Attr(Delay, Lag)
+end
+
+@abstract_acset_type AbstractDelayStockAndFlow <: AbstractStockAndFlow
+@acset_type DelayStockAndFlowUntyped(TheoryDelayStockAndFlow, index=[:is,:os,:ifn,:ofn,:fv,:lvs,:lvv,:lsvsv,:lsvv,:lss,:lssv,:df,:ds]) <: AbstractDelayStockAndFlow
+const DelayStockAndFlow = DelayStockAndFlowUntyped{Symbol,Function,Float64}
 
 
 """ define the schema of a general stock and flow diagram """
@@ -212,6 +228,22 @@ end
 @abstract_acset_type AbstractStockAndFlowF <: AbstractStockAndFlowStructureF
 @acset_type StockAndFlowFUntyped(TheoryStockAndFlowF, index=[:is,:os,:ifn,:ofn,:fv,:lvs,:lvv,:lsvsv,:lsvv,:lss,:lssv,:lvsrc,:lvtgt,:lpvp,:lpvv]) <: AbstractStockAndFlowF
 const StockAndFlowF = StockAndFlowFUntyped{Symbol,Symbol,Int8}
+export TheoryDelayStockAndFlowF, AbstractDelayStockAndFlowF, DelayStockAndFlowFUntyped, DelayStockAndFlowF, OpenDelayStockAndFlowFOb, OpenDelayStockAndFlowF
+
+@present TheoryDelayStockAndFlowF <: TheoryStockAndFlowF begin
+  Delay::Ob
+
+  df::Hom(Delay, F)
+  ds::Hom(Delay, S)
+
+  Lag::AttrType
+  delayname::Attr(Delay, Name)
+  lag::Attr(Delay, Lag)
+end
+
+@abstract_acset_type AbstractDelayStockAndFlowF <: AbstractStockAndFlowF
+@acset_type DelayStockAndFlowFUntyped(TheoryDelayStockAndFlowF, index=[:is,:os,:ifn,:ofn,:fv,:lvs,:lvv,:lsvsv,:lsvv,:lss,:lssv,:lvsrc,:lvtgt,:lpvp,:lpvv,:df,:ds]) <: AbstractDelayStockAndFlowF
+const DelayStockAndFlowF = DelayStockAndFlowFUntyped{Symbol,Symbol,Int8,Float64}
 
 # functions of adding components of the model schema
 add_flow!(p::AbstractStockAndFlowStructure,v;kw...) = add_part!(p,:F;fv=v,kw...)
@@ -243,6 +275,9 @@ add_Slinks!(p::AbstractStockAndFlow0,n,s,sv;kw...) = add_parts!(p,:LS,n;lss=s,ls
 # links from sum dynamic variable to dynamic varibale
 add_SVlink!(p::AbstractStockAndFlowStructure,sv,v;kw...) = add_part!(p,:LSV;lsvsv=sv,lsvv=v,kw...)
 add_SVlinks!(p::AbstractStockAndFlowStructure,n,sv,v;kw...) = add_parts!(p,:LSV,n;lsvsv=sv,lsvv=v,kw...)
+
+add_delay!(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, flow, stock; kw...) = add_part!(p, :Delay; df=flow, ds=stock, kw...)
+add_delays!(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, flow, stock, n; kw...) = add_parts!(p, :Delay, n; df=flow, ds=stock, kw...)
 
 # return the count of each components
 """ stock count """
@@ -292,6 +327,57 @@ get_lpvpposition(sf::AbstractStockAndFlowF) = subpart(sf, :lpvpposition)
 get_lvsrcposition(sf::AbstractStockAndFlowF) = subpart(sf, :lvsrcposition)
 get_lsvsvposition(sf::AbstractStockAndFlowF) = subpart(sf, :lsvsvposition)
 get_lvsposition(sf::AbstractStockAndFlowF) = subpart(sf, :lvsposition)
+
+_normalize_delay_specs(delays) = if delays isa Tuple && length(delays) == 0
+    Any[]
+elseif delays isa Tuple && length(delays) == 3 && delays[1] isa Symbol && delays[2] isa Symbol
+    [delays]
+elseif delays isa Tuple
+    collect(delays)
+else
+    vectorify(delays)
+end
+
+_existing_delay_pairs(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}) =
+    Set((fname(p, delayflow(p, d)), sname(p, delaystock(p, d))) for d in 1:ndelays(p))
+
+_add_delay_specs!(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, delay_specs, f_idx, s_idx) = begin
+    seen = _existing_delay_pairs(p)
+    for (flow_name, stock_name, delay_value) in delay_specs
+        haskey(f_idx, flow_name) || throw(ArgumentError("unknown flow in delay specification: $flow_name"))
+        haskey(s_idx, stock_name) || throw(ArgumentError("unknown stock in delay specification: $stock_name"))
+
+        key = (flow_name, stock_name)
+        key in seen && throw(ArgumentError("duplicate delay specification for flow $flow_name and stock $stock_name"))
+        push!(seen, key)
+
+        add_delay!(
+            p,
+            f_idx[flow_name],
+            s_idx[stock_name];
+            delayname=Symbol("$(flow_name)_$(stock_name)_delay"),
+            lag=Float64(delay_value)
+        )
+    end
+    p
+end
+
+function _copy_existing_delays!(
+    dst::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF},
+    src::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}
+)
+    if ndelays(src) > 0
+        add_delays!(
+            dst,
+            [delayflow(src, d) for d in 1:ndelays(src)],
+            [delaystock(src, d) for d in 1:ndelays(src)],
+            ndelays(src),
+            delayname=[delayname(src, d) for d in 1:ndelays(src)],
+            lag=[delaylag(src, d) for d in 1:ndelays(src)]
+        )
+    end
+    dst
+end
 
 #EXAMPLE:
 #sir_StockAndFlow=StockAndFlow(((:S, 990)=>(:birth,(:inf,:deathS),(:v_inf,:v_deathS),:N), (:I, 10)=>(:inf,(:rec,:deathI),(:v_rec,:v_deathI,:v_fractionNonS),:N),(:R, 0)=>(:rec,:deathR,(:v_deathR,:v_fractionNonS),:N)),
@@ -425,6 +511,96 @@ StockAndFlow(s,f,v,sv) = begin
       end
     end
     p
+end
+
+DelayStockAndFlow(s,f,v,sv; delays=()) = begin
+
+    p = DelayStockAndFlow()
+
+    s = vectorify(s)
+    f = vectorify(f)
+    v = vectorify(v)
+    sv = vectorify(sv)
+
+    sname = map(first,s)
+    fname = map(first, f)
+    vname = map(first, v)
+    svname = map(first, sv)
+    s_idx = state_dict(sname)
+    f_idx = state_dict(fname)
+    v_idx = state_dict(vname)
+    sv_idx = state_dict(svname)
+
+    add_variables!(p, length(vname), vname=vname, funcDynam=map(last, v))
+    add_svariables!(p, length(svname), svname=svname)
+    add_flows!(p, map(x->v_idx[x], map(last, f)), length(fname), fname=fname)
+
+    for (i, (name,(ins,outs,vs,svs))) in enumerate(s)
+      i = add_stock!(p, sname=name)
+      ins = vectorify(ins)
+      outs = vectorify(outs)
+      vs = vectorify(vs)
+      svs = vectorify(svs)
+      ins = ins[ins .!= FK_FLOW_NAME]
+      outs = outs[outs .!= FK_FLOW_NAME]
+      vs = vs[vs .!= FK_VARIABLE_NAME]
+      svs = svs[svs .!= FK_SVARIABLE_NAME]
+      if length(ins)>0
+        add_inflows!(p, length(ins), repeat([i], length(ins)), map(x->f_idx[x], ins))
+      end
+      if length(outs)>0
+        add_outflows!(p, length(outs), repeat([i], length(outs)), map(x->f_idx[x], outs))
+      end
+      if length(vs)>0
+        add_Vlinks!(p, length(vs), repeat([i], length(vs)), map(x->v_idx[x], vs))
+      end
+      if length(svs)>0
+        add_Slinks!(p, length(svs), repeat([i], length(svs)), map(x->sv_idx[x], svs))
+      end
+    end
+
+    for (i, (svname,vs)) in enumerate(sv)
+      vs = vectorify(vs)
+      vs = vs[vs .!= FK_SVVARIABLE_NAME]
+      if length(vs)>0
+        add_SVlinks!(p, length(vs), repeat(collect(sv_idx[svname]), length(vs)), map(x->v_idx[x], collect(vs)))
+      end
+    end
+
+    _add_delay_specs!(p, _normalize_delay_specs(delays), f_idx, s_idx)
+end
+
+DelayStockAndFlow(src::AbstractStockAndFlow; delays=()) = begin
+    dst = DelayStockAndFlow()
+
+    add_stocks!(dst, ns(src), sname=snames(src))
+    add_svariables!(dst, nsv(src), svname=svnames(src))
+    add_variables!(dst, nvb(src), vname=vnames(src), funcDynam=[funcDynam(src, v) for v in 1:nvb(src)])
+    add_flows!(dst, [fv(src, f) for f in 1:nf(src)], nf(src), fname=fnames(src))
+
+    if nls(src) > 0
+        add_Slinks!(dst, nls(src), [subpart(src, i, :lss) for i in 1:nls(src)], [subpart(src, i, :lssv) for i in 1:nls(src)])
+    end
+    if ni(src) > 0
+        add_inflows!(dst, ni(src), [subpart(src, i, :is) for i in 1:ni(src)], [subpart(src, i, :ifn) for i in 1:ni(src)])
+    end
+    if no(src) > 0
+        add_outflows!(dst, no(src), [subpart(src, i, :os) for i in 1:no(src)], [subpart(src, i, :ofn) for i in 1:no(src)])
+    end
+    if nlv(src) > 0
+        add_Vlinks!(dst, nlv(src), [subpart(src, i, :lvs) for i in 1:nlv(src)], [subpart(src, i, :lvv) for i in 1:nlv(src)])
+    end
+    if nlsv(src) > 0
+        add_SVlinks!(dst, nlsv(src), [subpart(src, i, :lsvsv) for i in 1:nlsv(src)], [subpart(src, i, :lsvv) for i in 1:nlsv(src)])
+    end
+
+    if src isa AbstractDelayStockAndFlow
+        _copy_existing_delays!(dst, src)
+    end
+
+    f_idx = Dict(fname(dst, i) => i for i in 1:nf(dst))
+    s_idx = Dict(sname(dst, i) => i for i in 1:ns(dst))
+    _add_delay_specs!(dst, _normalize_delay_specs(delays), f_idx, s_idx)
 end
 
 add_parameter!(p::AbstractStockAndFlowStructureF;kw...) = add_part!(p,:P;kw...)
@@ -595,6 +771,143 @@ StockAndFlowF(s,p,v,f,sv) = begin
   sf
 end
 
+DelayStockAndFlowF(s,p,v,f,sv; delays=()) = begin
+  sf = DelayStockAndFlowF()
+
+  s = vectorify(s)
+  f = vectorify(f)
+  v = vectorify(v)
+  p = vectorify(p)
+  sv = vectorify(sv)
+
+  sname = map(first,s)
+  fname = map(first,f)
+  vname = map(first,v)
+
+  op=map(last,map(last,v))
+
+  s_idx = state_dict(sname)
+  f_idx = state_dict(fname)
+  v_idx = state_dict(vname)
+  p_idx = state_dict(p)
+  sv_idx = state_dict(sv)
+
+  add_parameters!(sf,length(p),pname=p)
+  add_svariables!(sf, length(sv), svname=sv)
+  add_variables!(sf, length(vname), vname=vname, vop=op)
+  add_flows!(sf,map(x->v_idx[x], map(last,f)),length(fname),fname=fname)
+
+  for (i, (name,(ins,outs,svs))) in enumerate(s)
+    i = add_stock!(sf,sname=name)
+    ins = vectorify(ins)
+    outs = vectorify(outs)
+    svs = vectorify(svs)
+    ins = ins[ins .!= FK_FLOW_NAME]
+    outs = outs[outs .!= FK_FLOW_NAME]
+    svs = svs[svs .!= FK_SVARIABLE_NAME]
+
+    if length(ins)>0
+      add_inflows!(sf, length(ins), repeat([i], length(ins)), map(x->f_idx[x], ins))
+    end
+    if length(outs)>0
+      add_outflows!(sf, length(outs), repeat([i], length(outs)), map(x->f_idx[x], outs))
+    end
+    if length(svs)>0
+      add_Slinks!(sf, length(svs), repeat([i], length(svs)), map(x->sv_idx[x], svs))
+    end
+  end
+
+  for (vn,(args,op)) in v
+
+    args = vectorify(args)
+
+    for (i,arg) in enumerate(args)
+      if arg in sname
+        add_Vlink!(sf, s_idx[arg], v_idx[vn], lvsposition=i)
+      elseif arg in vname
+        add_VVlink!(sf, v_idx[arg], v_idx[vn], lvsrcposition=i)
+      elseif arg in p
+        add_Plink!(sf, p_idx[arg], v_idx[vn], lpvpposition=i)
+      elseif arg in sv
+        add_SVlink!(sf, sv_idx[arg], v_idx[vn], lsvsvposition=i)
+      else
+        error("arg: " * string(arg) * " does not belong to any stock, auxilliary variable, constant parameter or sum auxilliary variable!")
+      end
+    end
+  end
+
+  _add_delay_specs!(sf, _normalize_delay_specs(delays), f_idx, s_idx)
+end
+
+DelayStockAndFlowF(src::AbstractStockAndFlowF; delays=()) = begin
+  dst = DelayStockAndFlowF()
+
+  add_stocks!(dst, ns(src), sname=snames(src))
+  add_parameters!(dst, np(src), pname=pnames(src))
+  add_svariables!(dst, nsv(src), svname=svnames(src))
+  add_variables!(
+    dst,
+    nvb(src),
+    vname=vnames(src),
+    vop=[vop(src, v) for v in 1:nvb(src)]
+  )
+  add_flows!(dst, [fv(src, f) for f in 1:nf(src)], nf(src), fname=fnames(src))
+
+  if nls(src) > 0
+    add_Slinks!(dst, nls(src), [subpart(src, i, :lss) for i in 1:nls(src)], [subpart(src, i, :lssv) for i in 1:nls(src)])
+  end
+  if ni(src) > 0
+    add_inflows!(dst, ni(src), [subpart(src, i, :is) for i in 1:ni(src)], [subpart(src, i, :ifn) for i in 1:ni(src)])
+  end
+  if no(src) > 0
+    add_outflows!(dst, no(src), [subpart(src, i, :os) for i in 1:no(src)], [subpart(src, i, :ofn) for i in 1:no(src)])
+  end
+  if nlv(src) > 0
+    add_Vlinks!(
+      dst,
+      nlv(src),
+      [subpart(src, i, :lvs) for i in 1:nlv(src)],
+      [subpart(src, i, :lvv) for i in 1:nlv(src)];
+      lvsposition=[subpart(src, i, :lvsposition) for i in 1:nlv(src)]
+    )
+  end
+  if nlsv(src) > 0
+    add_SVlinks!(
+      dst,
+      nlsv(src),
+      [subpart(src, i, :lsvsv) for i in 1:nlsv(src)],
+      [subpart(src, i, :lsvv) for i in 1:nlsv(src)];
+      lsvsvposition=[subpart(src, i, :lsvsvposition) for i in 1:nlsv(src)]
+    )
+  end
+  if nlvv(src) > 0
+    add_VVlinks!(
+      dst,
+      nlvv(src),
+      [subpart(src, i, :lvsrc) for i in 1:nlvv(src)],
+      [subpart(src, i, :lvtgt) for i in 1:nlvv(src)];
+      lvsrcposition=[subpart(src, i, :lvsrcposition) for i in 1:nlvv(src)]
+    )
+  end
+  if nlpv(src) > 0
+    add_Plinks!(
+      dst,
+      nlpv(src),
+      [subpart(src, i, :lpvp) for i in 1:nlpv(src)],
+      [subpart(src, i, :lpvv) for i in 1:nlpv(src)];
+      lpvpposition=[subpart(src, i, :lpvpposition) for i in 1:nlpv(src)]
+    )
+  end
+
+  if src isa AbstractDelayStockAndFlowF
+    _copy_existing_delays!(dst, src)
+  end
+
+  f_idx = Dict(fname(dst, i) => i for i in 1:nf(dst))
+  s_idx = Dict(sname(dst, i) => i for i in 1:ns(dst))
+  _add_delay_specs!(dst, _normalize_delay_specs(delays), f_idx, s_idx)
+end
+
 """ return the stocks name with index of s """
 sname(p::AbstractStockAndFlow0,s) = subpart(p,s,:sname)
 """ return the flows name with index of f """
@@ -616,6 +929,14 @@ svnames(p::AbstractStockAndFlow0) = [svname(p, sv) for sv in 1:nsv(p)]
 vnames(p::AbstractStockAndFlowStructure) = [vname(p, v) for v in 1:nvb(p)]
 """ return parameter names """
 pnames(sf::AbstractStockAndFlowStructureF) = [pname(sf,p) for p in 1:np(sf)]
+
+ndelays(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}) = nparts(p, :Delay)
+delayname(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, d) = subpart(p, d, :delayname)
+delayflow(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, d) = subpart(p, d, :df)
+delaystock(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, d) = subpart(p, d, :ds)
+delaylag(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, d) = subpart(p, d, :lag)
+flowdelays(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, f) = incident(p, f, :df)
+stockdelays(p::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, s) = incident(p, s, :ds)
 
 """ set stock names to vector of symbols"""
 set_snames!(p::AbstractStockAndFlow0, names) = set_subpart!(p, :sname, names)
@@ -885,7 +1206,7 @@ end
 # Note: the compositional functions currently are only implemented for the StockFlow diagram (including both structure and functions)
 
 # given a stock and flow diagram in schema "StockAndFlow", return a stock and flow diagram in schema "StockAndFlow0"
-object_shift_right(p::StockAndFlowStructure) = begin
+object_shift_right(p::AbstractStockAndFlowStructure) = begin
     s = snames(p)
     sv = svnames(p)
     ssv = map(y->map(x->(sname(p,y),x),svname(p,svsstock(p,y))),collect(1:ns(p)))
@@ -898,13 +1219,15 @@ const OpenStockAndFlowStructureOb, OpenStockAndFlowStructure = OpenACSetTypes(St
 const OpenStockAndFlowOb, OpenStockAndFlow = OpenACSetTypes(StockAndFlowUntyped,StockAndFlowUntyped0)
 const OpenStockAndFlowStructureFOb, OpenStockAndFlowStructureF = OpenACSetTypes(StockAndFlowStructureFUntyped,StockAndFlowUntyped0)
 const OpenStockAndFlowFOb, OpenStockAndFlowF = OpenACSetTypes(StockAndFlowFUntyped,StockAndFlowUntyped0)
+const OpenDelayStockAndFlowOb, OpenDelayStockAndFlow = OpenACSetTypes(DelayStockAndFlowUntyped,StockAndFlowUntyped0)
+const OpenDelayStockAndFlowFOb, OpenDelayStockAndFlowF = OpenACSetTypes(DelayStockAndFlowFUntyped,StockAndFlowUntyped0)
 
 
 foot(s, sv, ssv) = StockAndFlow0(s, sv, ssv)
 
 ntcomponent(a, x0) = Vector{Int}(map(x->state_dict(x0)[x], a))
 
-leg(a::StockAndFlow0, x::Union{StockAndFlowStructure,StockAndFlow,StockAndFlowStructureF,StockAndFlowF}) = begin
+leg(a::StockAndFlow0, x::AbstractStockAndFlow0) = begin
     if ns(a)>0 # if have stocks
       ϕs = ntcomponent(snames(a), snames(x))
     else
@@ -938,6 +1261,16 @@ Open(p::StockAndFlowF, feet...) = begin
   OpenStockAndFlowF{Symbol,Symbol,Int8}(p, legs...)
 end
 
+Open(p::DelayStockAndFlow, feet...) = begin
+  legs = map(x->leg(x, p), feet)
+  OpenDelayStockAndFlow{Symbol,Function,Float64}(p, legs...)
+end
+
+Open(p::DelayStockAndFlowF, feet...) = begin
+  legs = map(x->leg(x, p), feet)
+  OpenDelayStockAndFlowF{Symbol,Symbol,Int8,Float64}(p, legs...)
+end
+
 Open(p::StockAndFlowStructure, feet...) = begin
   legs = map(x->leg(x, p), feet)
   OpenStockAndFlowStructure{Symbol}(p, legs...)
@@ -963,9 +1296,53 @@ struct TransitionMatrices
 end
 
 valueat(x::Number, u, p, t) = x
-valueat(f::Number, u, uN, p, t) = x
+valueat(f::Number, u, uN, p, t) = f
 valueat(f::Function, u, p, t) = f(u,p,t)
 valueat(f::Function, u, uN, p, t)=f(u,uN,p,t)
+
+_labelled_state(labels, values) = LVector(; [labels[i] => values[i] for i in eachindex(labels)]...)
+
+_history_value_full(h, p, t, idx, lag) = begin
+  value = h(p, t - lag; idxs=idx)
+  value isa AbstractArray ? only(value) : value
+end
+
+_effective_state(pn::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, flow_idx, u, h, p, t) = begin
+  labels = snames(pn)
+  values = [u[label] for label in labels]
+  for d in flowdelays(pn, flow_idx)
+    stock_idx = delaystock(pn, d)
+    values[stock_idx] = _history_value_full(h, p, t, stock_idx, delaylag(pn, d))
+  end
+  _labelled_state(labels, values)
+end
+
+_apply_transition_matrices!(du, pn::AbstractStockAndFlowStructure, tm::TransitionMatrices, flow_values) = begin
+  for i in 1:ns(pn)
+    stock_name = sname(pn, i)
+    du[stock_name] = 0
+    for j in 1:nf(pn)
+      if tm.inflow[j, i] == 1
+        du[stock_name] += flow_values[j]
+      end
+      if tm.outflow[j, i] == 1
+        du[stock_name] -= flow_values[j]
+      end
+    end
+  end
+  du
+end
+
+struct UnusedLinkedStockError <: Exception
+  fn::Symbol
+  umissed
+end
+
+Base.showerror(io::IO, e::UnusedLinkedStockError) =
+  print(io, "dependencies ", e.umissed, " in the function of flow ", e.fn, " are linked but not used!")
+
+_is_missing_stock_error(e) =
+  isa(e, ArgumentError) || (isa(e, ErrorException) && occursin("has no field", sprint(showerror, e)))
 
 
 # test argumenterror -- stocks in function of flow "fn" are not linked!
@@ -974,16 +1351,16 @@ ftest(f::Function, u, p, fn) =
 try
   f(u,p,0)
 catch e
-  if isa(e, ArgumentError)
-    println(string("Stocks used in the function of flow ", fn, " are not linked but used!"))
-    rethrow(e)
+  if _is_missing_stock_error(e)
+    println(string("Dependencies used in the function of flow ", fn, " are not linked but used!"))
   end
+  rethrow(e)
 end
 
 # if the function f runs to the end, then throw an ErrorException error!
 ferror(f::Function, u, p, fn, umissed) = begin
   f(u,p,0)
-  throw(ErrorException(string("stocks ", umissed, " in the function of flow", fn, " are linked but not used!")))
+  throw(UnusedLinkedStockError(fn, umissed))
 end
 
 # test stocks in function of flow "fn" are missed!
@@ -991,9 +1368,160 @@ fmisstest(f::Function, u, p, fn, umissed) =
 try
   ferror(f,u,p,fn, umissed)
 catch e
-  if isa(e, ErrorException)
+  if isa(e, UnusedLinkedStockError)
     rethrow(e)
   end
+end
+
+ftest(f::Function, u, uhist, p, fn) =
+try
+  f(u,uhist,p,0)
+catch e
+  if _is_missing_stock_error(e)
+    println(string("Dependencies used in the function of flow ", fn, " are not linked but used!"))
+  end
+  rethrow(e)
+end
+
+ferror(f::Function, u, uhist, p, fn, umissed) = begin
+  f(u,uhist,p,0)
+  throw(UnusedLinkedStockError(fn, umissed))
+end
+
+fmisstest(f::Function, u, uhist, p, fn, umissed) =
+try
+  ferror(f, u, uhist, p, fn, umissed)
+catch e
+  if isa(e, UnusedLinkedStockError)
+    rethrow(e)
+  end
+end
+
+ftest_full(f::Function, u, uN, p, fn) =
+try
+  f(u,uN,p,0)
+catch e
+  if _is_missing_stock_error(e)
+    println(string("Dependencies used in the function of flow ", fn, " are not linked but used!"))
+  end
+  rethrow(e)
+end
+
+ferror_full(f::Function, u, uN, p, fn, umissed) = begin
+  f(u,uN,p,0)
+  throw(UnusedLinkedStockError(fn, umissed))
+end
+
+fmisstest_full(f::Function, u, uN, p, fn, umissed) =
+try
+  ferror_full(f, u, uN, p, fn, umissed)
+catch e
+  if isa(e, UnusedLinkedStockError)
+    rethrow(e)
+  end
+end
+
+_labelled_functions(labels, values) = LVector(; [labels[i] => values[i] for i in eachindex(labels)]...)
+
+_all_subsets(labels) = begin
+  isempty(labels) && return [labels[Int[]]]
+  max_mask = (1 << length(labels)) - 1
+  [labels[[i for i in eachindex(labels) if ((mask >> (i - 1)) & 0x1) == 1]] for mask in 0:max_mask]
+end
+
+_flow_stock_labels(pn::AbstractStockAndFlow, flow_idx) =
+  map(i -> sname(pn, i), stocksv(pn, flowVariableIndex(pn, flow_idx)))
+
+_flow_sum_labels(pn::AbstractStockAndFlow, flow_idx) =
+  map(i -> svname(pn, i), svsv(pn, flowVariableIndex(pn, flow_idx)))
+
+_sum_support_labels(pn::AbstractStockAndFlow0, sum_labels) = begin
+  isempty(sum_labels) && return Symbol[]
+  sum_idx = Dict(svname(pn, sv) => sv for sv in 1:nsv(pn))
+  unique(vcat([[sname(pn, stock_idx) for stock_idx in stockssv(pn, sum_idx[label])] for label in sum_labels]...))
+end
+
+_delay_label(label) = string(label, " (delay)")
+
+_check_delay_specs(pn::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}, flow_idx, allowed_labels) = begin
+  allowed = Set(allowed_labels)
+  missing_delay_labels = [_delay_label(sname(pn, delaystock(pn, d))) for d in flowdelays(pn, flow_idx) if sname(pn, delaystock(pn, d)) ∉ allowed]
+  isempty(missing_delay_labels) || throw(UnusedLinkedStockError(fname(pn, flow_idx), missing_delay_labels))
+end
+
+_flow_expr_labels(pn::AbstractStockAndFlowF, flow_idx) = begin
+  expr = make_v_expr(pn, flowVariableIndex(pn, flow_idx))
+  args = generate_expr_args(expr)
+  used_stocks = unique([arg for arg in args if arg in snames(pn)])
+  used_sums = unique([arg for arg in args if arg in svnames(pn)])
+  used_stocks, used_sums
+end
+
+"""
+    checkfls(model, u, p)
+
+Validate that a model's declared dependencies are sufficient for evaluating each
+flow. For delayed models, this also checks that each delayed stock can influence
+the corresponding flow, either directly or through a linked sum variable.
+"""
+checkfls
+
+checkfl(pn::AbstractStockAndFlow, u, p, flow_idx) = begin
+  stock_labels = _flow_stock_labels(pn, flow_idx)
+  sum_labels = _flow_sum_labels(pn, flow_idx)
+  functionf = funcFlowRaw(pn, flow_idx)
+  namef = fname(pn, flow_idx)
+  all_uN = funcSVs(pn)
+
+  ftest_full(
+    functionf,
+    _labelled_state(unique(vcat(stock_labels, _sum_support_labels(pn, sum_labels))), [u[label] for label in unique(vcat(stock_labels, _sum_support_labels(pn, sum_labels)))]),
+    _labelled_functions(sum_labels, [all_uN[label] for label in sum_labels]),
+    p,
+    namef
+  )
+
+  for stock_subset in _all_subsets(stock_labels)
+    for sum_subset in _all_subsets(sum_labels)
+      if length(stock_subset) == length(stock_labels) && length(sum_subset) == length(sum_labels)
+        continue
+      end
+      state_labels = unique(vcat(stock_subset, _sum_support_labels(pn, sum_subset)))
+      omitted = vcat(setdiff(stock_labels, stock_subset), setdiff(sum_labels, sum_subset))
+      fmisstest_full(
+        functionf,
+        _labelled_state(state_labels, [u[label] for label in state_labels]),
+        _labelled_functions(sum_subset, [all_uN[label] for label in sum_subset]),
+        p,
+        namef,
+        omitted
+      )
+    end
+  end
+end
+
+checkfl(pn::AbstractDelayStockAndFlow, u, p, flow_idx) = begin
+  invoke(checkfl, Tuple{AbstractStockAndFlow, typeof(u), typeof(p), typeof(flow_idx)}, pn, u, p, flow_idx)
+  allowed_delay_labels = unique(vcat(_flow_stock_labels(pn, flow_idx), _sum_support_labels(pn, _flow_sum_labels(pn, flow_idx))))
+  _check_delay_specs(pn, flow_idx, allowed_delay_labels)
+end
+
+checkfl(pn::AbstractStockAndFlowF, u, p, flow_idx) = begin
+  _flow_expr_labels(pn, flow_idx)
+end
+
+checkfl(pn::AbstractDelayStockAndFlowF, u, p, flow_idx) = begin
+  used_stocks, used_sums = _flow_expr_labels(pn, flow_idx)
+  invoke(checkfl, Tuple{AbstractStockAndFlowF, typeof(u), typeof(p), typeof(flow_idx)}, pn, u, p, flow_idx)
+  allowed_delay_labels = unique(vcat(used_stocks, _sum_support_labels(pn, used_sums)))
+  _check_delay_specs(pn, flow_idx, allowed_delay_labels)
+end
+
+checkfls(pn::Union{AbstractStockAndFlow,AbstractStockAndFlowF}, u, p) = begin
+  for flow_idx in 1:nf(pn)
+    checkfl(pn, u, p, flow_idx)
+  end
+  "Great! Links dependency check passed!"
 end
 
 # the parameters are the labelled vector of the functions of flows
@@ -1038,6 +1566,38 @@ vectorfield(pn::Union{AbstractStockAndFlow,AbstractStockAndFlowF}) = begin
     end
     return du
   end
+  return f
+end
+
+vectorfield(pn::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}) = begin
+  ndelays(pn) == 0 || throw(ArgumentError("model includes delays; use delayfield(pn) instead of vectorfield(pn)"))
+  ϕ = funcFlows(pn)
+  tm = TransitionMatrices(pn)
+  f(du,u,p,t) = begin
+    flow_values = [valueat(ϕ[fname(pn, i)], u, p, t) for i in 1:nf(pn)]
+    _apply_transition_matrices!(du, pn, tm, flow_values)
+  end
+  return f
+end
+
+delayfield(pn::Union{AbstractDelayStockAndFlow,AbstractDelayStockAndFlowF}) = begin
+  ϕ = funcFlowsRaw(pn)
+  uN = funcSVs(pn)
+  tm = TransitionMatrices(pn)
+  f(du,u,h,p,t) = begin
+    flow_values = Vector{Any}(undef, nf(pn))
+    for flow_idx in 1:nf(pn)
+      effective_u = isempty(flowdelays(pn, flow_idx)) ? u : _effective_state(pn, flow_idx, u, h, p, t)
+      flow_values[flow_idx] = valueat(ϕ[fname(pn, flow_idx)], effective_u, uN, p, t)
+    end
+    _apply_transition_matrices!(du, pn, tm, flow_values)
+  end
+  return f
+end
+
+delayfield(pn::Union{AbstractStockAndFlow,AbstractStockAndFlowF}) = begin
+  vf = vectorfield(pn)
+  f(du,u,h,p,t) = vf(du,u,p,t)
   return f
 end
 

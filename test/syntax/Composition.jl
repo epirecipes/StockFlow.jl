@@ -3,6 +3,7 @@ using StockFlow.Syntax
 using StockFlow.Syntax.Composition
 import StockFlow.Syntax.Composition: interpret_composition_notation
 using Catlab
+using LabelledArrays
 
 function ≅(x,y)
   !isnothing(isomorphism(x,y))
@@ -87,6 +88,53 @@ end
 
 
 
+end
+
+@testset "Composition preserves delay metadata" begin
+    delayed_inf = DelayStockAndFlowF(
+        (:S => (:F_NONE, :inf, :SV_NONE),
+         :I => (:inf, :F_NONE, :SV_NONE)),
+        (:β,),
+        (:v_mass_action => ((:S, :I) => :*),
+         :v_inf => ((:v_mass_action, :β) => :*)),
+        (:inf => :v_inf,),
+        ();
+        delays=((:inf, :I, 2.0),)
+    )
+
+    recovery = StockAndFlowF(
+        (:I => (:F_NONE, :rec, :SV_NONE),
+         :R => (:rec, :F_NONE, :SV_NONE)),
+        (:γ,),
+        (:v_rec => ((:I, :γ) => :*),),
+        (:rec => :v_rec,),
+        ()
+    )
+
+    sir = @compose delayed_inf recovery begin
+        (inf_model, rec_model)
+        (inf_model, rec_model) ^ I => ()
+    end
+
+    @test sir isa DelayStockAndFlowF
+    @test snames(sir) == [:S, :I, :R]
+    @test ndelays(sir) == 1
+    @test fname(sir, delayflow(sir, 1)) == :inf
+    @test sname(sir, delaystock(sir, 1)) == :I
+
+    rhs = delayfield(sir)
+    u = LVector(S=10.0, I=2.0, R=0.0)
+    du = LVector(S=0.0, I=0.0, R=0.0)
+    p = LVector(β=3.0, γ=0.5)
+    h(p, t; idxs=nothing) = begin
+        values = [Dict(:S => 100.0, :I => 4.0, :R => 0.0)[s] for s in snames(sir)]
+        isnothing(idxs) ? values : values[idxs]
+    end
+
+    rhs(du, u, h, p, 0.0)
+    @test du.S ≈ -120.0
+    @test du.I ≈ 119.0
+    @test du.R ≈ 1.0
 end
 
 @testset "interpret_composition_notation interprets arguments correctly" begin
